@@ -216,7 +216,7 @@ def _checkout_matches_repo(checkout: Path, slug: str) -> tuple[bool, str]:
         return False, "checkout has no origin remote"
     remote = completed.stdout.strip()
     remote_slug = _repo_slug(remote)
-    if remote_slug == slug:
+    if remote_slug and remote_slug.lower() == slug.lower():
         return True, remote
     return False, f"checkout origin ({remote}) does not match repo ({slug})"
 
@@ -330,6 +330,13 @@ def validate_report(report: Report) -> dict[str, Any]:
             matches,
             f"checkout does not match the claimed repository: {remote_detail}",
         )
+        head = _git_head(repo_root)
+        claimed = [h.lower() for h in re.findall(r"\b[0-9a-fA-F]{7,40}\b", report.environment)]
+        if head and claimed and not any(head.startswith(claim) for claim in claimed):
+            warnings.append(
+                f"environment commit(s) {', '.join(claimed)} do not match checkout HEAD {head[:12]}; "
+                "report the revision actually tested"
+            )
     else:
         check("checkout_matches_repo", False, "checkout unavailable")
 
@@ -396,6 +403,10 @@ def validate_report(report: Report) -> dict[str, Any]:
         evidence.minimal_case,
         evidence.build_or_test_command,
         *report.checks_performed,
+        *report.steps,
+        *report.labels,
+        report.component,
+        report.language,
     ]
     hits = _secret_hits(*secret_texts)
     check(
@@ -435,6 +446,10 @@ def build_issue_body(report: Report, source_line: str = "") -> str:
     return f"""## Summary
 
 {report.title}
+
+- Component: {report.component}
+- Language: {report.language}
+- Severity: {report.severity}
 
 ## Environment
 
@@ -538,6 +553,7 @@ class _Gh:
         return str(data.get("nameWithOwner", "")).lower() == slug.lower()
 
     def duplicate_candidates(self, slug: str, report: Report) -> list[dict[str, Any]]:
+        fields = "number,title,url,state,body,createdAt"
         raw = _gh(
             [
                 "issue", "list",
@@ -545,14 +561,32 @@ class _Gh:
                 "--state", "all",
                 "--search", report.dedupe_query,
                 "--limit", "30",
-                "--json", "number,title,url,state,body,createdAt",
+                "--json", fields,
             ]
         )
-        try:
-            data = json.loads(raw or "[]")
-        except json.JSONDecodeError as exc:
-            raise _GhError(f"could not parse gh issue search output: {exc}") from exc
-        return data if isinstance(data, list) else []
+        pr_raw = _gh(
+            [
+                "pr", "list",
+                "--repo", slug,
+                "--state", "all",
+                "--search", report.dedupe_query,
+                "--limit", "30",
+                "--json", fields,
+            ]
+        )
+        seen: set[str] = set()
+        combined: list[dict[str, Any]] = []
+        for label, text in (("issue", raw), ("pr", pr_raw)):
+            try:
+                data = json.loads(text or "[]")
+            except json.JSONDecodeError as exc:
+                raise _GhError(f"could not parse gh {label} search output: {exc}") from exc
+            for item in data if isinstance(data, list) else []:
+                key = str(item.get("url") or id(item))
+                if key not in seen:
+                    seen.add(key)
+                    combined.append(item)
+        return combined
 
     def labels(self, slug: str, requested: list[str]) -> tuple[list[str], list[str]]:
         raw = _gh(["label", "list", "--repo", slug, "--limit", "1000", "--json", "name"])
@@ -639,6 +673,21 @@ def _duplicate_matches(
 
     matches.sort(key=lambda item: item["score"], reverse=True)
     return matches[:5]
+
+
+def _git_head(checkout: Path) -> str | None:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    head = completed.stdout.strip()
+    return head.lower() if completed.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", head) else None
+
 
 
 def create_issue_impl(

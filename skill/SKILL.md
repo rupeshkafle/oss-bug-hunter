@@ -13,10 +13,10 @@ Goal: a maintainer can reproduce the bug from the issue and understand why it ha
 
 ## 0. Hard rules
 
-1. No reproduction, no issue. If you cannot reproduce it, report what you tried and stop. Do not file a "might be a bug".
+1. No reproduction, no issue. If you cannot reproduce it, report what you tried and stop. Do not file a "might be a bug". A stubbed test, fixture, or green suite for the hunting tool is not validation of a bug; the claim needs a real checkout, a real command, and real output.
 2. A bug is a real deviation from intended behavior on a supported version, configuration, or platform. Intended behavior, unsupported configurations, and user errors are not bugs.
 3. Every issue needs: exact command(s), exit status, full relevant output, commit/tag, runtime and dependency versions, a minimal case, and the file/line of the cause.
-4. Root cause means a causal chain you tested: input → code path → violated invariant or assumption → observable result. A guess, a blame line, or a stack-trace frame is not enough.
+4. Root cause means a causal chain you tested: input → code path → violated invariant or assumption → observable result. A guess, a blame line, or a stack-trace frame is not enough. A passing evidence gate is necessary, not sufficient: it checks structure and cited evidence, not causality. Verify the cause independently.
 5. Screen for duplicates before creating. Check open and closed issues and pull requests. If a duplicate exists, link it or comment; do not pile on.
 6. Public issues are permanent. Redact credentials, tokens, private keys, customer data, and internal URLs. If the report may be a security vulnerability, stop and follow the repository's SECURITY.md / private advisory process. Never post exploit details publicly.
 7. Publish only after the user explicitly confirms the exact draft. Never create an issue in a repository you have not been asked to affect, and never create one on the user's behalf without that confirmation.
@@ -46,6 +46,8 @@ If a required fact is missing, ask once and stop. Do not invent a version, a rep
 
 ## 3. Reproduce minimally
 
+Before the reproduction steps, run the project's smallest startup/import path and instantiate its native dependencies in memory. A missing native binding, blocked install script, or ABI mismatch is an environment problem, not the app bug; fix or isolate it and record the runtime you actually used.
+
 1. Use the project's own documented build/test commands. Install from the lockfile when one exists; record resolved versions when it does not.
 2. Use a clean environment when practical (fresh venv/container, clean `node_modules` via the package manager's frozen install). If the bug only appears in your current environment, say that and isolate it.
 3. Reduce the input until the failure still occurs. Keep the reduction honest: do not delete checks that change the behavior. Record the minimal command, input, and any files.
@@ -62,7 +64,7 @@ If a required fact is missing, ask once and stop. Do not invent a version, a rep
 4. Check recent history: `git log --oneline`, `git blame`, `git log -S"<symbol>"`. A recent change is a lead, not proof. Check whether the behavior was intentional and documented.
 5. State the invariant or assumption that is violated, and why the code violates it. Example form: "X assumes Y; Z can produce not-Y, and the next step does not re-check it."
 6. Verify with a targeted experiment: add a temporary assertion, run a minimal test, or apply a candidate fix in a throwaway worktree. If the candidate fix makes the reproduction pass and targeted tests pass, the root cause is strongly supported. If it does not, revise the cause.
-7. Check scope: does the bug affect only the reported input, a class of inputs, or the default path? Note platform/version/feature-flag conditions. Overstating scope is a false positive.
+7. Check scope: does the bug affect only the reported input, a class of inputs, or the default path? Note platform/version/feature-flag conditions. Overstating scope is a false positive. Test benign variations of the condition (query string, trailing slash, alternate supported version, locale/timezone); exact string/path comparisons are a common source of both real bugs and false positives.
 8. If the defect is in a dependency, confirm the boundary: the consumer passes valid input, the dependency's contract is violated, and the consumer does not configure around it. Then report upstream with a link to the consumer issue only if it adds context.
 
 A candidate fix is optional. If you include one, label it as suggested and say whether you tested it. Do not present an untested patch as the solution.
@@ -98,7 +100,7 @@ Include only what a maintainer needs:
 - Impact: who is affected, how badly, and under what conditions. Do not inflate severity.
 - Workaround: if known and verified, or "none known".
 - Checks performed: what you ruled out (versions, configurations, duplicates, related tests). This is what distinguishes a real report from a guess.
-- Redaction: remove secrets and personal data before anything is written.
+- Redaction: remove secrets and personal data before anything is written. When reviewing a file that contains a secret-shaped fixture, `read_file` masks the literal as `[REDACTED …]` in its output while the file on disk keeps it — confirm with a grep/exit-code check, not the displayed text.
 
 Do not include unrelated logs, entire dumps, or speculation. Do not say "obviously", "clearly", or "this must be". State what you observed and what you concluded.
 
@@ -179,10 +181,11 @@ Rules:
 
 ## 9. Publish gate
 
-1. Run the evidence gate tool (`oss_guard_validate`) and fix every blocker. The tool checks structure, source-line existence, secrets, and required fields; it does not replace your judgment.
-2. Show the user: verdict, one-paragraph root cause, evidence summary, duplicate-check result, and the exact title/body. Ask: "Open this as a GitHub issue in OWNER/REPO?" 
-3. Only after an explicit yes, call `oss_guard_create_issue` with `confirmed: true` in the report. If the user edits the draft, use their text. If they say no, stop.
-4. If the plugin tool is unavailable, do the same checks manually: verify the file/line, search with `gh issue list --state all --search "<query>"`, create only after explicit confirmation with `gh issue create`.
+1. Run the evidence gate tool (`oss_guard_validate`) and fix every blocker. The tool checks structure, source-line existence, secrets, and required fields; it does not replace your judgment. A green gate means the draft is complete, not that the cause is correct; keep the independent causal evidence in the report.
+2. The gate's secret scan covers every field that lands in the issue text (steps, labels, component, language included). The gate does not execute your reproduction; verify the output yourself. It compares the checkout `HEAD` to any commit hash in `environment` and warns on a mismatch, so keep the reported revision equal to the checkout you tested.
+3. Show the user: verdict, one-paragraph root cause, evidence summary, duplicate-check result, and the exact title/body. Ask: "Open this as a GitHub issue in OWNER/REPO?" Run the duplicate search yourself before asking (`gh issue list --state all --search` and `gh pr list --state all --search`): `oss_guard_validate` does not search, and `oss_guard_create_issue` searches issues and PRs only after confirmation.
+4. Only after an explicit yes, call `oss_guard_create_issue` with `confirmed: true` in the report. If the user edits the draft, use their text. If they say no, stop.
+5. If the plugin tool is unavailable, do the same checks manually: verify the file/line, search with `gh issue list --state all --search "<query>"`, create only after explicit confirmation with `gh issue create`.
 
 ## 10. Language and dependency probes
 

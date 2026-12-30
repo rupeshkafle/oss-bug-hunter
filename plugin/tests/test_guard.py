@@ -155,6 +155,47 @@ class PluginTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertTrue(any("secret" in blocker.lower() for blocker in result["blockers"]))
 
+    def test_secret_in_steps_and_labels_is_blocked(self):
+        report = self.report()
+        report["steps"] = ["Run with token ghp_" + "A" * 36, "Observe the crash."]
+        result = self.call("oss_guard_validate", {"report": report})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("GitHub token" in blocker for blocker in result["blockers"]))
+
+        report = self.report()
+        report["labels"] = ["sk_live_" + "B" * 24]
+        result = self.call("oss_guard_validate", {"report": report})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("Stripe" in blocker for blocker in result["blockers"]))
+
+    def test_checkout_remote_match_is_case_insensitive(self):
+        subprocess.run(
+            ["git", "-C", str(self.root), "remote", "set-url", "origin",
+             "https://github.com/Owner/Project.git"],
+            check=True,
+        )
+        result = self.call("oss_guard_validate", {"report": self.report()})
+        self.assertTrue(result["ok"], result["blockers"])
+
+    def test_commit_mismatch_warns(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                           capture_output=True)
+
+        git("-c", "user.email=a@b.c", "-c", "user.name=t", "add", "parser/batch.py")
+        git("-c", "user.email=a@b.c", "-c", "user.name=t", "commit", "-q", "-m", "init")
+        result = self.call("oss_guard_validate", {"report": self.report()})
+        self.assertTrue(result["ok"], result["blockers"])
+        self.assertTrue(any("do not match checkout HEAD" in w for w in result["warnings"]))
+
+        head = subprocess.run(
+            ["git", "-C", str(self.root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        report = self.report(environment=f"Ubuntu 24.04, Python 3.12.3, commit {head}")
+        result = self.call("oss_guard_validate", {"report": report})
+        self.assertFalse(any("do not match checkout HEAD" in w for w in result["warnings"]))
+
     def test_checkout_remote_mismatch_is_blocked(self):
         subprocess.run(
             ["git", "-C", str(self.root), "remote", "set-url", "origin",
@@ -177,6 +218,7 @@ class PluginTests(unittest.TestCase):
         result = self.call("oss_guard_create_issue", {"report": self.report()})
         self.assertEqual(result["stage"], "confirmation")
         self.assertIn("Root cause", result["body"])
+        self.assertIn("Severity: high", result["body"])
 
     def test_repo_exists_false_for_missing_repo(self):
         def fake_run(argv, **kwargs):
@@ -201,6 +243,8 @@ class PluginTests(unittest.TestCase):
             calls.append(argv)
             if argv[1:3] == ["auth", "status"]:
                 return subprocess.CompletedProcess(argv, 0, "logged in", "")
+            if argv[1:3] == ["pr", "list"]:
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
             if argv[1:3] == ["repo", "view"]:
                 return subprocess.CompletedProcess(argv, 0, '{"nameWithOwner":"owner/project"}', "")
             if argv[1:3] == ["issue", "list"]:
@@ -241,6 +285,8 @@ class PluginTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, "https://github.com/owner/project.git\n", "")
             if argv[1:3] == ["auth", "status"]:
                 return subprocess.CompletedProcess(argv, 0, "logged in", "")
+            if argv[1:3] == ["pr", "list"]:
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
             if argv[1:3] == ["repo", "view"]:
                 return subprocess.CompletedProcess(argv, 0, '{"nameWithOwner":"owner/project"}', "")
             if argv[1:3] == ["issue", "list"]:
@@ -280,6 +326,8 @@ class PluginTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, "https://github.com/owner/project.git\n", "")
             if argv[1:3] == ["auth", "status"]:
                 return subprocess.CompletedProcess(argv, 0, "logged in", "")
+            if argv[1:3] == ["pr", "list"]:
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
             if argv[1:3] == ["repo", "view"]:
                 return subprocess.CompletedProcess(argv, 0, '{"nameWithOwner":"owner/project"}', "")
             if argv[1:3] == ["issue", "list"]:
@@ -320,6 +368,45 @@ class PluginTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["number"], 43)
         self.assertEqual(result["known_duplicates"][0]["number"], 7)
+
+
+    def test_create_blocks_pr_duplicate(self):
+        def fake_run(argv, **kwargs):
+            if argv[:2] == ["git", "-C"]:
+                return subprocess.CompletedProcess(argv, 0, "https://github.com/owner/project.git\n", "")
+            if argv[1:3] == ["auth", "status"]:
+                return subprocess.CompletedProcess(argv, 0, "logged in", "")
+            if argv[1:3] == ["repo", "view"]:
+                return subprocess.CompletedProcess(argv, 0, '{"nameWithOwner":"owner/project"}', "")
+            if argv[1:3] == ["issue", "list"]:
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            if argv[1:3] == ["pr", "list"]:
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps([{
+                        "number": 9,
+                        "title": "Parser crashes on empty batch input",
+                        "url": "https://github.com/owner/project/pull/9",
+                        "state": "MERGED",
+                        "body": "python -m parser.batch input.csv",
+                        "createdAt": "2026-01-01T00:00:00Z",
+                    }]),
+                    "",
+                )
+            if argv[1:3] == ["issue", "create"]:
+                raise AssertionError("must not create when a PR matches")
+            raise AssertionError(f"unexpected gh command: {argv}")
+
+        original = GUARD.subprocess.run
+        GUARD.subprocess.run = fake_run
+        self.addCleanup(setattr, GUARD.subprocess, "run", original)
+
+        report = self.report()
+        report["confirmed"] = True
+        result = self.call("oss_guard_create_issue", {"report": report})
+        self.assertEqual(result["stage"], "duplicate")
+        self.assertEqual(result["duplicates"][0]["number"], 9)
 
 
 if __name__ == "__main__":

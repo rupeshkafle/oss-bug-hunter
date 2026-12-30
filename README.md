@@ -155,13 +155,15 @@ providing `hermes_sdk`.
 ## Safety and limits
 
 - Issues are public and permanent. Redact credentials, tokens, private keys,
-  customer data, and internal URLs. The gate rejects known secret patterns.
+  customer data, and internal URLs. The gate rejects known secret patterns in
+  every field that lands in the issue text, including steps and labels.
 - Potential security vulnerabilities must use the repository's private disclosure
   process, not a public issue.
 - The plugin does not modify repositories, create branches, or push.
 - The gate is structural and policy-based. It does not prove that the cited line
   causes the failure or that the root cause is correct; those remain the agent's
-  responsibility.
+  responsibility. It warns when a commit hash in `environment` does not match the
+  checkout's `HEAD`.
 - Labels are applied only if they already exist; missing labels are reported, not
   created implicitly.
 - Duplicates are checked before creation. Use `allow_duplicate: true` only after
