@@ -1,0 +1,7 @@
+name: oss-bug-guard
+version: 0.1.0
+description: "Evidence-gated OSS bug triage: validate a reproduction-backed report and create a deduplicated GitHub issue only after explicit confirmation."
+license: MIT
+provides_tools:
+  - oss_guard_create_issue
+  - oss_guard_validate
