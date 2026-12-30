@@ -20,12 +20,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install Hermes SDK
-        run: |
-          git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /tmp/hermes
-          echo "/tmp/hermes" >> "$GITHUB_PATH"
+        run: git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /tmp/hermes
 
       - name: Install Python deps
         run: python -m pip install "pydantic>=2"
 
       - name: Run tests
-        run: python -m unittest discover -s plugin/tests -v
+        run: PYTHONPATH=/tmp/hermes python -m unittest discover -s plugin/tests -v
