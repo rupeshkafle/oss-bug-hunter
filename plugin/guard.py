@@ -30,6 +30,10 @@ SECRET_PATTERNS = {
     ),
 }
 
+DEDUPE_URL_PATTERN = re.compile(
+    r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/\d+$"
+)
+
 STOPWORDS = {
     "a", "an", "the", "and", "or", "but", "if", "then", "than", "that", "this",
     "these", "those", "it", "its", "be", "is", "are", "was", "were", "to",
@@ -148,6 +152,18 @@ class Report(ToolParams):
         min_length=8,
         max_length=300,
         description="Search query used to check for existing issues/PRs.",
+    )
+    dedupe_checked: bool = Field(
+        default=False,
+        description=(
+            "Set true only after searching open and closed issues and pull requests "
+            "for this bug (oss_guard_search or gh) and reading the matches."
+        ),
+    )
+    dedupe_matches: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="GitHub issue/PR URLs reviewed during the prior-art check; may be empty.",
     )
     labels: list[str] = Field(
         default_factory=list,
@@ -370,6 +386,24 @@ def validate_report(report: Report) -> dict[str, Any]:
         len(report.dedupe_query.strip()) >= 8,
         "dedupe_query must be a specific search string",
     )
+    clean_matches = [match.strip() for match in report.dedupe_matches if match and match.strip()]
+    check(
+        "dedupe_checked",
+        report.dedupe_checked,
+        "prior-art check not recorded: search open and closed issues and pull requests "
+        "with oss_guard_search, then set dedupe_checked=true",
+    )
+    check(
+        "dedupe_matches",
+        all(DEDUPE_URL_PATTERN.match(match) for match in clean_matches),
+        "dedupe_matches must list GitHub issue or pull request URLs "
+        "(https://github.com/OWNER/NAME/issues/N or /pull/N)",
+    )
+    if clean_matches:
+        warnings.append(
+            "dedupe_matches lists existing items; confirm they are not the same bug "
+            "and say how the report differs in checks_performed"
+        )
     check(
         "impact",
         len(report.impact.strip()) >= 20,
@@ -398,6 +432,7 @@ def validate_report(report: Report) -> dict[str, Any]:
         report.impact,
         report.workaround,
         report.dedupe_query,
+        *report.dedupe_matches,
         evidence.reproduction_command,
         evidence.observed_output,
         evidence.minimal_case,
@@ -552,41 +587,44 @@ class _Gh:
             raise
         return str(data.get("nameWithOwner", "")).lower() == slug.lower()
 
-    def duplicate_candidates(self, slug: str, report: Report) -> list[dict[str, Any]]:
+    def search(self, slug: str, query: str) -> list[dict[str, Any]]:
         fields = "number,title,url,state,body,createdAt"
-        raw = _gh(
-            [
-                "issue", "list",
-                "--repo", slug,
-                "--state", "all",
-                "--search", report.dedupe_query,
-                "--limit", "30",
-                "--json", fields,
-            ]
-        )
-        pr_raw = _gh(
-            [
-                "pr", "list",
-                "--repo", slug,
-                "--state", "all",
-                "--search", report.dedupe_query,
-                "--limit", "30",
-                "--json", fields,
-            ]
-        )
         seen: set[str] = set()
         combined: list[dict[str, Any]] = []
-        for label, text in (("issue", raw), ("pr", pr_raw)):
+        for kind in ("issue", "pr"):
+            raw = _gh(
+                [
+                    kind, "list",
+                    "--repo", slug,
+                    "--state", "all",
+                    "--search", query,
+                    "--limit", "30",
+                    "--json", fields,
+                ]
+            )
             try:
-                data = json.loads(text or "[]")
+                data = json.loads(raw or "[]")
             except json.JSONDecodeError as exc:
-                raise _GhError(f"could not parse gh {label} search output: {exc}") from exc
+                raise _GhError(f"could not parse gh {kind} search output: {exc}") from exc
             for item in data if isinstance(data, list) else []:
                 key = str(item.get("url") or id(item))
                 if key not in seen:
                     seen.add(key)
                     combined.append(item)
         return combined
+
+    def duplicate_candidates(self, slug: str, report: Report) -> list[dict[str, Any]]:
+        return self.search(slug, report.dedupe_query)
+
+    def open_item_count(self, slug: str) -> int | None:
+        try:
+            raw = _gh(["api", f"repos/{slug}", "--jq", ".open_issues_count"])
+        except _GhError:
+            return None
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return None
 
     def labels(self, slug: str, requested: list[str]) -> tuple[list[str], list[str]]:
         raw = _gh(["label", "list", "--repo", slug, "--limit", "1000", "--json", "name"])
@@ -688,6 +726,55 @@ def _git_head(checkout: Path) -> str | None:
     head = completed.stdout.strip()
     return head.lower() if completed.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", head) else None
 
+
+
+def search_issues_impl(repo: str, query: str) -> dict[str, Any]:
+    slug = _repo_slug(repo)
+    if slug is None:
+        return {
+            "ok": False,
+            "stage": "validation",
+            "blockers": [f"repo is not an OWNER/NAME GitHub slug: {repo!r}"],
+        }
+    query = query.strip()
+    if len(query) < 3:
+        return {
+            "ok": False,
+            "stage": "validation",
+            "blockers": ["query must be at least 3 characters"],
+        }
+    gh = _Gh()
+    if not gh.available():
+        return {
+            "ok": False,
+            "stage": "preflight",
+            "blockers": ["gh is not installed or not authenticated"],
+        }
+    try:
+        candidates = gh.search(slug, query)
+    except _GhError as exc:
+        return {"ok": False, "stage": "github", "blockers": [str(exc)]}
+
+    open_items = gh.open_item_count(slug)
+    warnings: list[str] = []
+    if open_items is not None and open_items >= 200:
+        warnings.append(
+            f"{slug} has {open_items} open issues/PRs; duplicates are likely. "
+            "Search more queries (symptom, module, file, CWE) before drafting."
+        )
+    return {
+        "ok": True,
+        "repo": slug,
+        "query": query,
+        "count": len(candidates),
+        "candidates": candidates,
+        "open_items": open_items,
+        "warnings": warnings,
+        "next": (
+            "Read the candidates. Record the GitHub URLs you reviewed in "
+            "report.dedupe_matches and set report.dedupe_checked=true."
+        ),
+    }
 
 
 def create_issue_impl(

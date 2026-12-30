@@ -17,8 +17,8 @@ Goal: a maintainer can reproduce the bug from the issue and understand why it ha
 2. A bug is a real deviation from intended behavior on a supported version, configuration, or platform. Intended behavior, unsupported configurations, and user errors are not bugs.
 3. Every issue needs: exact command(s), exit status, full relevant output, commit/tag, runtime and dependency versions, a minimal case, and the file/line of the cause.
 4. Root cause means a causal chain you tested: input → code path → violated invariant or assumption → observable result. A guess, a blame line, or a stack-trace frame is not enough. A passing evidence gate is necessary, not sufficient: it checks structure and cited evidence, not causality. Verify the cause independently.
-5. Screen for duplicates before creating. Check open and closed issues and pull requests. If a duplicate exists, link it or comment; do not pile on.
-6. Public issues are permanent. Redact credentials, tokens, private keys, customer data, and internal URLs. If the report may be a security vulnerability, stop and follow the repository's SECURITY.md / private advisory process. Never post exploit details publicly.
+5. Screen for duplicates before creating. Use `oss_guard_search` (searches open and closed issues and pull requests) before borrowing time on a draft; record the queries, the reviewed URLs in `dedupe_matches`, and set `dedupe_checked: true`. If a duplicate exists, link it or comment; do not pile on. If the bug already has an open issue or PR, stop — do not re-report it.
+6. Public issues are permanent. Redact credentials, tokens, private keys, customer data, and internal URLs. If the report may be a security vulnerability, stop and follow the repository's SECURITY.md / private advisory process and `references/security.md`. Never post exploit details publicly.
 7. Publish only after the user explicitly confirms the exact draft. Never create an issue in a repository you have not been asked to affect, and never create one on the user's behalf without that confirmation.
 8. One issue per distinct bug. If two symptoms share one root cause, file one issue. Do not file follow-ups for the same cause.
 9. Do not modify the upstream repository. Use a throwaway worktree or branch for experiments; do not commit or push without a separate explicit request.
@@ -43,6 +43,7 @@ If a required fact is missing, ask once and stop. Do not invent a version, a rep
 4. Find the entry point, the public API, and the tests that cover the affected area. Run the relevant test suite before changing anything to get a baseline.
 5. Check supported versions/platforms and whether the reported version is still supported. A bug only on an EOL runtime may still matter for users, but say so explicitly.
 6. Build a mental dependency map: direct dependencies, locked/transitive versions, optional features, platform gates, and whether the faulty code path is even enabled by default. Do not assume the bug is in the project's own code.
+7. Probe the tracker's saturation before spending hours on a bug. `oss_guard_search` returns the open item count; a repository with hundreds of open issues/PRs almost certainly already has your bug filed or in review. Search first, then hunt. Also list the trust boundaries (parsers, archive/URL/CLI inputs) so the security pass in §8 has targets.
 
 ## 3. Reproduce minimally
 
@@ -55,6 +56,7 @@ Before the reproduction steps, run the project's smallest startup/import path an
 5. Run the reproduction on the current default branch at the recorded commit. If the user reported an older release, test that release too and note whether it is fixed.
 6. For flaky failures, repeat at least three times and record the pattern. A single intermittent run is not enough for a high-confidence issue.
 7. If the failure requires credentials, private data, or hardware you do not have, do not fabricate it. Report that reproduction is blocked and what is needed.
+8. Script the reproduction: write a runnable file (e.g. `repro.py`, a test, or a shell script) whose assertion or exit code encodes expected vs actual, run it, and record the script path, command, exit code, and full output. An unexecuted snippet in chat or a plan is not reproduction evidence.
 
 ## 4. Localize and establish root cause
 
@@ -100,22 +102,39 @@ Include only what a maintainer needs:
 - Impact: who is affected, how badly, and under what conditions. Do not inflate severity.
 - Workaround: if known and verified, or "none known".
 - Checks performed: what you ruled out (versions, configurations, duplicates, related tests). This is what distinguishes a real report from a guess.
+- Prior art: record `dedupe_query`, the reviewed GitHub URLs in `dedupe_matches`, and `dedupe_checked: true` from the §7 search.
 - Redaction: remove secrets and personal data before anything is written. When reviewing a file that contains a secret-shaped fixture, `read_file` masks the literal as `[REDACTED …]` in its output while the file on disk keeps it — confirm with a grep/exit-code check, not the displayed text.
 
 Do not include unrelated logs, entire dumps, or speculation. Do not say "obviously", "clearly", or "this must be". State what you observed and what you concluded.
 
-## 7. Deduplicate
+## 7. Deduplicate (before drafting)
 
-Search the target repository and, if relevant, the dependency:
+Start with the tool, which searches open and closed issues and pull requests and reports tracker saturation:
 
-- `gh issue list --repo OWNER/NAME --state all --search "<exact error string>" --limit 30`
-- `gh issue list --repo OWNER/NAME --state all --search "<symptom>" --limit 30`
-- `gh pr list --repo OWNER/NAME --state all --search "<symptom>" --limit 30`
-- Search for the exact error text, the minimal input, the file/function names, and the version.
+- `oss_guard_search(repo="OWNER/NAME", query="<exact error or symptom>")`
+- repeat with: the exact error text, the minimal input, the file/function name, and the module. For a security finding add the CWE and `GHSA-`/advisory terms.
 
-Read the full issue/PR, including comments and linked commits, before deciding. A closed issue that was fixed, declined, or duplicates another issue changes the action. If a close match exists but the report differs materially (new version, new root cause, new platform), say so explicitly; do not file a near-copy. Record the queries and results in your working notes.
+Without the tool, the equivalent commands are:
 
-## 8. Draft the issue
+- `gh issue list --repo OWNER/NAME --state all --search "<query>" --limit 30`
+- `gh pr list --repo OWNER/NAME --state all --search "<query>" --limit 30`
+
+Read the full issue/PR, including comments and linked commits, before deciding. A closed issue that was fixed, declined, or duplicates another issue changes the action. If a close match exists but the report differs materially (new version, new root cause, new platform), say so explicitly; do not file a near-copy. If an open issue or PR already reports the bug, stop.
+
+Record the results in the report: `dedupe_query` (primary query), `dedupe_matches` (GitHub URLs you reviewed, or `[]` when nothing matched), and `dedupe_checked: true`. The gate blocks a report without `dedupe_checked`.
+
+## 8. Security review (when code parses untrusted input)
+
+Run this pass for any bug or feature touching parsers, archives, URL fetching, subprocesses, path handling, or resource limits. Full checklist, SAST commands, and disclosure steps: `references/security.md`.
+
+1. List the untrusted inputs and the sinks they reach (filesystem, process, XML/YAML/pickle, zip/tar, network, output text).
+2. Run the stack's scanners (e.g. Python `bandit -r <src> -q`, `ruff check --select S`, `semgrep`, `pip-audit`; Go `gosec`/`govulncheck`; JS `npm audit`; Rust `cargo audit`) and treat hits as leads, not proof.
+3. Manual CWE pass on the recent code: path traversal (CWE-22), command injection (CWE-78), XXE (CWE-611), unsafe deserialization (CWE-502), resource exhaustion (CWE-400/770), SSRF (CWE-918), output/Markdown injection (CWE-79/601), secret exposure (CWE-200/532), TOCTOU (CWE-362), memory safety (CWE-787/125/190).
+4. Prove impact with a local fixture; never test against third-party systems or real credentials.
+5. A functional wrong-output bug stays a public bug report. A security bug with real impact (data exposure, code execution, SSRF, DoS, auth bypass) goes through the repository's SECURITY.md private advisory process — do not call `oss_guard_create_issue`. Report it to the user with the evidence and suggested private channel.
+6. If the finding is a security issue, the prior-art check is still required: search for the CWE, advisories, and closed security issues, and link the existing ones.
+
+## 9. Draft the issue
 
 Use this shape, adapted to the repository's template if one exists:
 
@@ -179,15 +198,15 @@ Rules:
 - Do not mention internal reasoning, tool names, or that an agent found it.
 - Match the repo's issue template and label conventions if they exist.
 
-## 9. Publish gate
+## 10. Publish gate
 
 1. Run the evidence gate tool (`oss_guard_validate`) and fix every blocker. The tool checks structure, source-line existence, secrets, and required fields; it does not replace your judgment. A green gate means the draft is complete, not that the cause is correct; keep the independent causal evidence in the report.
 2. The gate's secret scan covers every field that lands in the issue text (steps, labels, component, language included). The gate does not execute your reproduction; verify the output yourself. It compares the checkout `HEAD` to any commit hash in `environment` and warns on a mismatch, so keep the reported revision equal to the checkout you tested.
-3. Show the user: verdict, one-paragraph root cause, evidence summary, duplicate-check result, and the exact title/body. Ask: "Open this as a GitHub issue in OWNER/REPO?" Run the duplicate search yourself before asking (`gh issue list --state all --search` and `gh pr list --state all --search`): `oss_guard_validate` does not search, and `oss_guard_create_issue` searches issues and PRs only after confirmation.
+3. Show the user: verdict, one-paragraph root cause, evidence summary, duplicate-check result, and the exact title/body. Ask: "Open this as a GitHub issue in OWNER/REPO?" Report the prior-art search done via `oss_guard_search` in §7 (`dedupe_checked` must already be true); `oss_guard_create_issue` searches issues and PRs again after confirmation.
 4. Only after an explicit yes, call `oss_guard_create_issue` with `confirmed: true` in the report. If the user edits the draft, use their text. If they say no, stop.
-5. If the plugin tool is unavailable, do the same checks manually: verify the file/line, search with `gh issue list --state all --search "<query>"`, create only after explicit confirmation with `gh issue create`.
+5. If the plugin tool is unavailable, do the same checks manually: verify the file/line, search issues and PRs with `gh issue list`/`gh pr list --state all --search "<query>"`, create only after explicit confirmation with `gh issue create`.
 
-## 10. Language and dependency probes
+## 11. Language and dependency probes
 
 Use the project's tooling; these are starting points, not mandates.
 
@@ -203,7 +222,7 @@ Use the project's tooling; these are starting points, not mandates.
 
 Dependencies: record the resolved versions and the feature/platform path that reaches the bug. Check whether the bug reproduces with the dependency at its minimum supported version and with the latest. If the dependency is the cause, report it there with the consumer's input and versions; link the consumer issue only if it clarifies the report. Do not pin-around a bug in an issue as if it were fixed.
 
-## 11. Report back to the user
+## 12. Report back to the user
 
 Give a short, evidence-backed verdict:
 
@@ -212,3 +231,21 @@ Give a short, evidence-backed verdict:
 - Blocked: what is missing (access, credentials, hardware, a reproducible input).
 
 Do not claim an issue was created unless the tool's read-back confirms it.
+
+## 13. Maintaining the gate plugin and this skill
+
+The gate ships as a plugin plus this skill, with a repo copy and an installed copy that drift:
+
+- source repo: `~/Documents/Developments/oss-bug-hunter` (`plugin/guard.py`, `plugin/tests/test_guard.py`, `skill/SKILL.md`, `skill/references/security.md`);
+- installed: `~/.hermes/plugins/oss-bug-guard/` and `~/.hermes/skills/oss-bug-hunt/` (`SKILL.md`, `references/security.md`).
+
+Before editing, diff both copies: the installed copy is sometimes newer than the repo. After editing, copy the changed file to the other location and re-diff to confirm they match.
+
+```bash
+cd ~/Documents/Developments/oss-bug-hunter/plugin
+PYTHONPATH=$(python3 -c "import hermes_sdk,os;print(os.path.dirname(os.path.dirname(hermes_sdk.__file__)))") \
+  python3 -m unittest discover -s tests -v
+hermes plugins validate ~/.hermes/plugins/oss-bug-guard --require-sdk
+```
+
+Gate invariants worth keeping when you change `guard.py`: secrets are checked across every field that reaches the issue text (including `steps`, `labels`, and `dedupe_matches`); duplicate search queries both issues and PRs (`oss_guard_search` and creation share `_Gh.search`); `dedupe_checked: true` is required before validation passes; remote slug comparison is case-insensitive; checkout `HEAD` mismatches warn rather than block; creation still requires `confirmed: true` and is verified by read-back; `oss_guard_search` returns the repository's open item count and warns when it is high.

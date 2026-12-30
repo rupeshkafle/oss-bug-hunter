@@ -4,4 +4,5 @@ description: "Evidence-gated OSS bug triage: validate a reproduction-backed repo
 license: MIT
 provides_tools:
   - oss_guard_create_issue
+  - oss_guard_search
   - oss_guard_validate

@@ -8,9 +8,26 @@ import json
 
 from hermes_sdk import Plugin, ToolCall
 
-from .guard import Report, create_issue_impl, validate_report
+from .guard import Report, create_issue_impl, search_issues_impl, validate_report
 
 plugin = Plugin()
+
+
+@plugin.tool(
+    toolset="oss-bug-guard",
+    summary="Search open and closed issues and pull requests for prior art",
+)
+def oss_guard_search(ctx: ToolCall, repo: str, query: str) -> str:
+    """Search a GitHub repository for prior art before drafting an issue.
+
+    Runs the same issue and pull-request search that issue creation uses
+    (`gh issue list` and `gh pr list`, all states), returns matching items,
+    and reports the repository's open item count so a saturated tracker
+    warns you to search harder. Read-only: creates and edits nothing. Record
+    the URLs you review in `report.dedupe_matches` and set
+    `report.dedupe_checked=true`; the evidence gate blocks reports without it.
+    """
+    return json.dumps(search_issues_impl(repo, query), indent=2)
 
 
 @plugin.tool(

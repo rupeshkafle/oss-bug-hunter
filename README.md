@@ -70,11 +70,15 @@ keeps issue creation behind an explicit confirmation.
    is not a root cause.
 4. **Screen.** Exclude intended behavior, unsupported configurations, user error,
    duplicates, already-fixed reports, feature requests, unmeasured performance,
-   and unverified security claims.
-5. **Gate.** Validate the draft. Every blocker must be fixed. The gate verifies
+   and unverified security claims. Search prior art with `oss_guard_search`
+   before drafting; record the reviewed URLs and set `dedupe_checked: true`.
+5. **Security review.** When code parses untrusted input, run the SAST pass and
+   CWE checklist in the skill's `references/security.md`. Security findings go
+   through the repository's private disclosure process, not a public issue.
+6. **Gate.** Validate the draft. Every blocker must be fixed. The gate verifies
    the checkout is a git checkout of the claimed repo, the cited line exists, the
-   evidence is real, and no secret is present.
-6. **Confirm, then create.** Show the exact title/body and duplicate result. Only
+   evidence is real, prior art was checked, and no secret is present.
+7. **Confirm, then create.** Show the exact title/body and duplicate result. Only
    after explicit approval does the plugin create the issue, re-check for
    duplicates, apply existing labels, and read the issue back.
 
@@ -82,12 +86,14 @@ keeps issue creation behind an explicit confirmation.
 
 | Tool | Does | Never does |
 |---|---|---|
+| `oss_guard_search` | Searches open/closed issues and PRs (`gh issue list` + `gh pr list`), returns candidates and the repo's open-item count with a saturation warning. | Creates or edits anything. |
 | `oss_guard_validate` | Runs the evidence gate; returns `ok`, blockers, warnings, checks, and the cited source line. | Creates nothing. |
 | `oss_guard_create_issue` | Re-validates, searches open/closed issues and PRs, applies only existing labels, creates the issue, reads it back. | Creates without `confirmed: true`, bypasses the gate, or creates a known duplicate without `allow_duplicate: true`. |
 
 The report includes the reproduction command, observed output and exit code, the
 repository-relative file/line, a minimal case, a root-cause chain, impact, at
-least two exclusion checks, and the dedupe query used.
+least two exclusion checks, the dedupe query, reviewed prior-art URLs, and
+`dedupe_checked: true`.
 
 ### Example gate result
 

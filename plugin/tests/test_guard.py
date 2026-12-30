@@ -110,6 +110,7 @@ class PluginTests(unittest.TestCase):
                 "build_or_test_command": "python -m pytest tests/test_batch.py -q",
             },
             "dedupe_query": "parser ZeroDivisionError empty batch",
+            "dedupe_checked": True,
             "labels": ["bug"],
         }
         base.update(overrides)
@@ -145,6 +146,54 @@ class PluginTests(unittest.TestCase):
         self.assertTrue(
             any("9999" in blocker or "fewer than" in blocker for blocker in result["blockers"])
         )
+
+    def test_dedupe_check_required(self):
+        result = self.call("oss_guard_validate", {"report": self.report(dedupe_checked=False)})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("prior-art" in blocker for blocker in result["blockers"]))
+
+    def test_dedupe_matches_require_github_urls(self):
+        report = self.report(dedupe_matches=["https://example.com/issue/1"])
+        result = self.call("oss_guard_validate", {"report": report})
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("dedupe_matches" in blocker for blocker in result["blockers"]))
+
+        report = self.report(dedupe_matches=["https://github.com/owner/project/pull/9"])
+        result = self.call("oss_guard_validate", {"report": report})
+        self.assertTrue(result["ok"], result["blockers"])
+        self.assertTrue(any("not the same bug" in warning for warning in result["warnings"]))
+
+    def test_search_reports_candidates_and_saturation(self):
+        def fake_run(argv, **kwargs):
+            if argv[1:3] == ["auth", "status"]:
+                return subprocess.CompletedProcess(argv, 0, "logged in", "")
+            if argv[1:3] == ["issue", "list"]:
+                return subprocess.CompletedProcess(
+                    argv, 0,
+                    json.dumps([{"number": 7, "title": "Parser crashes on empty batch input",
+                                 "url": "https://github.com/owner/project/issues/7",
+                                 "state": "OPEN", "body": "boom", "createdAt": "2026-01-01T00:00:00Z"}]),
+                    "")
+            if argv[1:3] == ["pr", "list"]:
+                return subprocess.CompletedProcess(
+                    argv, 0,
+                    json.dumps([{"number": 9, "title": "Guard empty batch",
+                                 "url": "https://github.com/owner/project/pull/9",
+                                 "state": "MERGED", "body": "fix", "createdAt": "2026-01-02T00:00:00Z"}]),
+                    "")
+            if argv[1:3] == ["api", "repos/owner/project"]:
+                return subprocess.CompletedProcess(argv, 0, "412\n", "")
+            raise AssertionError(f"unexpected gh command: {argv}")
+
+        original = GUARD.subprocess.run
+        GUARD.subprocess.run = fake_run
+        self.addCleanup(setattr, GUARD.subprocess, "run", original)
+
+        result = self.call("oss_guard_search", {"repo": "owner/project", "query": "empty batch crash"})
+        self.assertTrue(result["ok"], result.get("blockers"))
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["open_items"], 412)
+        self.assertTrue(any("duplicates are likely" in warning for warning in result["warnings"]))
 
     def test_secret_is_blocked(self):
         report = self.report()
